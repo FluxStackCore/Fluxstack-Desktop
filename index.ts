@@ -1,4 +1,4 @@
-import type { ErrorContext, FluxStack, PluginContext, RequestContext, ResponseContext } from "@/core/plugins/types"
+import type { ErrorContext, FluxStack, PluginContext, RequestContext, ResponseContext } from "@core/plugins/types"
 // ✅ Plugin imports its own configuration
 import { FluxStackDesktopConfig } from './config'
 // Import the desktop functionality
@@ -40,7 +40,7 @@ export class FluxStackDesktopPlugin implements FluxStack.Plugin {
   category = 'desktop'
   tags = ['desktop', 'browser', 'electron-alternative']
 
-  context:PluginContext;
+  context!: PluginContext;
 
   /**
    * Setup hook - called when plugin is loaded
@@ -57,7 +57,7 @@ export class FluxStackDesktopPlugin implements FluxStack.Plugin {
     context.logger.info(`[FluxStack Desktop] Plugin initialized`)
     context.logger.info(`[FluxStack Desktop] Auto-open: ${FluxStackDesktopConfig.autoOpen}`)
     context.logger.info(`[FluxStack Desktop] Auto-shutdown: ${FluxStackDesktopConfig.autoShutdown}`)
-    context.logger.info(`[FluxStack Desktop] Window size: ${FluxStackDesktopConfig.windowWidth}x${FluxStackDesktopConfig.windowHeight}`)
+    context.logger.info(`[FluxStack Desktop] Window size: ${FluxStackDesktopConfig.windowWidth ?? 1200}x${FluxStackDesktopConfig.windowHeight ?? 800}`)
     
     // Store plugin info for display
     if (!(global as any).__fluxstackPlugins) {
@@ -82,8 +82,8 @@ export class FluxStackDesktopPlugin implements FluxStack.Plugin {
         context.logger.info(`[FluxStack Desktop] Opening desktop window at ${FluxStackDesktopConfig.targetUrl}`)
 
         const windowSize: [number, number] = [
-          FluxStackDesktopConfig.windowWidth,
-          FluxStackDesktopConfig.windowHeight
+          FluxStackDesktopConfig.windowWidth ?? 1200,
+          FluxStackDesktopConfig.windowHeight ?? 800
         ]
 
         const forceBrowserConfig = FluxStackDesktopConfig.forceBrowser
@@ -104,7 +104,7 @@ export class FluxStackDesktopPlugin implements FluxStack.Plugin {
             }
           : undefined
 
-        const browser = await open(FluxStackDesktopConfig.targetUrl, {
+        const browser = await open(FluxStackDesktopConfig.targetUrl ?? 'http://127.0.0.1:3000', {
           windowSize,
           ...(forceBrowser && { forceBrowser }),
           ...(onBrowserExit && { onBrowserExit })

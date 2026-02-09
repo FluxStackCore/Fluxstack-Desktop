@@ -44,14 +44,6 @@ export default async (
   if (FluxStackDesktopConfig.kioskMode) {
     windowControlArgs.push('--kiosk');
     windowControlArgs.push('--kiosk-printing');
-  } else {
-    // Frameless window
-    if (FluxStackDesktopConfig.frameless) {
-      // Note: Chromium doesn't have a direct --frameless flag
-      // This needs to be handled at the OS window manager level
-      // or via custom window chrome in the app itself
-      log('Frameless mode requested (requires custom implementation)');
-    }
   }
 
   const args: string[] = [
@@ -65,9 +57,9 @@ export default async (
     browserName,
     onBrowserExit,
     windowControls: {
-      disableContextMenu: FluxStackDesktopConfig.disableContextMenu,
-      resizable: FluxStackDesktopConfig.resizable,
-      kioskMode: FluxStackDesktopConfig.kioskMode
+      disableContextMenu: FluxStackDesktopConfig.disableContextMenu ?? false,
+      resizable: FluxStackDesktopConfig.resizable ?? true,
+      kioskMode: FluxStackDesktopConfig.kioskMode ?? false
     }
   });
 };
