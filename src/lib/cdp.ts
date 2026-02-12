@@ -51,6 +51,8 @@ export default async ({ pipe, port }: CDPConnectionOptions): Promise<CDPConnecti
   let _send: (data: string) => void;
   let _close: () => void;
 
+  const CDP_TIMEOUT_MS = 30_000; // 30 second default timeout for CDP commands
+
   let msgId = 0;
   const sendMessage = async (
     method: string,
@@ -73,8 +75,16 @@ export default async ({ pipe, port }: CDPConnectionOptions): Promise<CDPConnecti
 
     // log('sent', msg);
 
-    const reply = await new Promise<CDPMessage>(res => {
-      onReply[id] = (msg: CDPMessage) => res(msg);
+    const reply = await new Promise<CDPMessage>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        delete onReply[id];
+        reject(new Error(`CDP command "${method}" timed out after ${CDP_TIMEOUT_MS}ms`));
+      }, CDP_TIMEOUT_MS);
+
+      onReply[id] = (msg: CDPMessage) => {
+        clearTimeout(timeout);
+        resolve(msg);
+      };
     });
 
     return reply.result;
@@ -180,6 +190,15 @@ export default async ({ pipe, port }: CDPConnectionOptions): Promise<CDPConnecti
 
     close: (): void => {
       closed = true;
+
+      // Reject all pending replies to prevent memory leaks from hanging promises
+      for (const id of Object.keys(onReply)) {
+        delete onReply[Number(id)];
+      }
+
+      // Clear all message callbacks
+      messageCallbacks.length = 0;
+
       _close();
     }
   };

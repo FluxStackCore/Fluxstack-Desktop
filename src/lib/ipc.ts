@@ -3,7 +3,9 @@ import { loadIPCInjection } from './scripts';
 interface BrowserInfo {
   product?: string;
   jsVersion?: string;
-  [key: string]: any;
+  protocolVersion?: string;
+  revision?: string;
+  userAgent?: string;
 }
 
 interface IPCSetupOptions {

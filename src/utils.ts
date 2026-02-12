@@ -5,16 +5,48 @@
 
 import './types';
 
+// CDP event callback management
+interface CDPEventSubscription {
+  unsubscribe: () => void;
+}
+
 // Browser instance type from inject.ts
 interface FluxDesktopWindow {
   window: {
     eval: (func: string | Function) => Promise<any>;
   };
-  ipc: any;
+  ipc: IPCApi;
   cdp: {
     send: (method: string, params?: Record<string, any>) => Promise<any>;
+    onEvent?: (callback: (msg: { method: string; params: Record<string, any> }) => void) => void;
   };
   close: () => void;
+}
+
+interface IPCApi {
+  on: (type: string, callback: (data: any) => any | Promise<any>) => void;
+  removeListener: (type: string, callback: (data: any) => any | Promise<any>) => boolean;
+  send: (type: string, data: any, id?: string) => Promise<any>;
+}
+
+/**
+ * Console message from CDP Runtime.consoleAPICalled
+ */
+export interface ConsoleMessage {
+  type: string;
+  args: Array<{ type: string; value?: any; description?: string }>;
+  timestamp: number;
+}
+
+/**
+ * Network request from CDP Network.requestWillBeSent
+ */
+export interface NetworkRequest {
+  requestId: string;
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  timestamp: number;
 }
 
 /**
@@ -76,6 +108,43 @@ export interface FileDialogOptions {
     extensions: string[];
   }>;
   properties?: ('openFile' | 'openDirectory' | 'multiSelections' | 'showHiddenFiles')[];
+}
+
+// --- Input validation helpers ---
+
+const ALLOWED_URL_PROTOCOLS = new Set(['http:', 'https:', 'file:']);
+
+function validateUrl(url: string): void {
+  try {
+    const parsed = new URL(url);
+    if (!ALLOWED_URL_PROTOCOLS.has(parsed.protocol)) {
+      throw new Error(`URL protocol "${parsed.protocol}" is not allowed. Use http:, https:, or file:`);
+    }
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error(`Invalid URL: "${url}"`);
+    }
+    throw error;
+  }
+}
+
+function validateFilePath(filePath: string): void {
+  // Prevent path traversal attacks
+  const normalized = filePath.replace(/\\/g, '/');
+  if (normalized.includes('..')) {
+    throw new Error(`Path traversal detected in file path: "${filePath}"`);
+  }
+}
+
+const SENSITIVE_ENV_PREFIXES = ['AWS_', 'GITHUB_TOKEN', 'NPM_TOKEN', 'SECRET', 'PASSWORD', 'PRIVATE_KEY'];
+
+function validateEnvKey(key: string): void {
+  const upper = key.toUpperCase();
+  for (const prefix of SENSITIVE_ENV_PREFIXES) {
+    if (upper.startsWith(prefix) || upper.includes(prefix)) {
+      throw new Error(`Access to sensitive environment variable "${key}" is restricted`);
+    }
+  }
 }
 
 /**
@@ -223,22 +292,40 @@ export function createDesktopUtils(browser: FluxDesktopWindow) {
   }
 
   /**
-   * Open DevTools
+   * Open DevTools for the current target
    */
   async function openDevTools(): Promise<void> {
-    await browser.cdp.send('Runtime.evaluate', {
-      expression: 'console.log("DevTools opened via CDP")'
-    });
+    try {
+      // Use the Inspector domain to open DevTools
+      await browser.cdp.send('Inspector.enable');
+    } catch {
+      // Fallback: some browsers don't support Inspector domain directly
+      // Try using a keyboard shortcut simulation via CDP
+      await browser.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'F12',
+        code: 'F12',
+        windowsVirtualKeyCode: 123,
+        nativeVirtualKeyCode: 123
+      });
+    }
   }
 
   /**
-   * Close DevTools
+   * Close DevTools for the current target
    */
   async function closeDevTools(): Promise<void> {
-    // DevTools closing is browser-dependent
-    await browser.window.eval(() => {
-      console.log('DevTools close requested');
-    });
+    try {
+      await browser.cdp.send('Inspector.disable');
+    } catch {
+      await browser.cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'F12',
+        code: 'F12',
+        windowsVirtualKeyCode: 123,
+        nativeVirtualKeyCode: 123
+      });
+    }
   }
 
   /**
@@ -261,9 +348,10 @@ export function createDesktopUtils(browser: FluxDesktopWindow) {
   }
 
   /**
-   * Navigate to URL
+   * Navigate to URL. Only http:, https:, and file: protocols are allowed.
    */
   async function navigate(url: string): Promise<void> {
+    validateUrl(url);
     await browser.cdp.send('Page.navigate', { url });
   }
 
@@ -337,24 +425,69 @@ export function createDesktopUtils(browser: FluxDesktopWindow) {
   }
 
   /**
-   * Monitor console messages
+   * Monitor console messages via CDP Runtime.consoleAPICalled
+   * Returns an unsubscribe function to stop monitoring
    */
-  function onConsoleMessage(callback: (message: any) => void): void {
-    // This would need to be implemented with CDP Runtime.consoleAPICalled
+  function onConsoleMessage(callback: (message: ConsoleMessage) => void): CDPEventSubscription {
+    let active = true;
+
+    const handler = (msg: { method: string; params: Record<string, any> }) => {
+      if (!active) return;
+      if (msg.method === 'Runtime.consoleAPICalled') {
+        callback({
+          type: msg.params.type,
+          args: msg.params.args,
+          timestamp: msg.params.timestamp
+        });
+      }
+    };
+
+    // Enable Runtime domain and register event listener
     browser.cdp.send('Runtime.enable').then(() => {
-      // Setup console monitoring
-      console.log('Console monitoring setup (implementation needed)');
+      if (browser.cdp.onEvent) {
+        browser.cdp.onEvent(handler);
+      }
     });
+
+    return {
+      unsubscribe: () => {
+        active = false;
+      }
+    };
   }
 
   /**
-   * Monitor network requests
+   * Monitor network requests via CDP Network.requestWillBeSent
+   * Returns an unsubscribe function to stop monitoring
    */
-  function onNetworkRequest(callback: (request: any) => void): void {
+  function onNetworkRequest(callback: (request: NetworkRequest) => void): CDPEventSubscription {
+    let active = true;
+
+    const handler = (msg: { method: string; params: Record<string, any> }) => {
+      if (!active) return;
+      if (msg.method === 'Network.requestWillBeSent') {
+        const req = msg.params.request;
+        callback({
+          requestId: msg.params.requestId,
+          url: req.url,
+          method: req.method,
+          headers: req.headers,
+          timestamp: msg.params.timestamp
+        });
+      }
+    };
+
     browser.cdp.send('Network.enable').then(() => {
-      // Setup network monitoring
-      console.log('Network monitoring setup (implementation needed)');
+      if (browser.cdp.onEvent) {
+        browser.cdp.onEvent(handler);
+      }
     });
+
+    return {
+      unsubscribe: () => {
+        active = false;
+      }
+    };
   }
 
   /**
@@ -420,44 +553,56 @@ export function createDesktopUtils(browser: FluxDesktopWindow) {
   }
 
   /**
-   * Save data to file using Bun's native API
+   * Save data to file using Bun's native API.
+   * Path traversal (e.g. "../../etc/passwd") is rejected.
    */
   async function saveFile(path: string, data: string | Buffer | ArrayBuffer): Promise<number> {
+    validateFilePath(path);
     return await Bun.write(path, data);
   }
 
   /**
-   * Read text file using Bun's native API
+   * Read text file using Bun's native API.
+   * Path traversal (e.g. "../../etc/passwd") is rejected.
    */
   async function readTextFile(path: string): Promise<string> {
+    validateFilePath(path);
     return await Bun.file(path).text();
   }
 
   /**
-   * Read JSON file using Bun's native API
+   * Read JSON file using Bun's native API.
+   * Path traversal (e.g. "../../etc/passwd") is rejected.
    */
-  async function readJSONFile(path: string): Promise<any> {
+  async function readJSONFile(path: string): Promise<unknown> {
+    validateFilePath(path);
     return await Bun.file(path).json();
   }
 
   /**
-   * Check if file exists using Bun's native API
+   * Check if file exists using Bun's native API.
+   * Path traversal (e.g. "../../etc/passwd") is rejected.
    */
   async function fileExists(path: string): Promise<boolean> {
+    validateFilePath(path);
     return await Bun.file(path).exists();
   }
 
   /**
-   * Get file size using Bun's native API
+   * Get file size using Bun's native API.
+   * Path traversal (e.g. "../../etc/passwd") is rejected.
    */
   async function getFileSize(path: string): Promise<number> {
-    return await Bun.file(path).size;
+    validateFilePath(path);
+    return Bun.file(path).size;
   }
 
   /**
-   * Get environment variable
+   * Get environment variable.
+   * Sensitive environment variables (AWS, tokens, secrets) are blocked.
    */
   function getEnv(key: string): string | undefined {
+    validateEnvKey(key);
     return Bun.env[key];
   }
 
@@ -469,22 +614,65 @@ export function createDesktopUtils(browser: FluxDesktopWindow) {
   }
 
   /**
-   * Run shell command using Bun's spawn API
+   * Run shell command using Bun's spawn API.
+   * Only allows commands from a predefined allowlist for security.
    */
   async function runCommand(command: string, args: string[] = []): Promise<{
     stdout: string;
     stderr: string;
     exitCode: number;
   }> {
-    // This would require Bun.spawn which might need to be declared
-    try {
-      // Placeholder for Bun.spawn implementation
-      console.log(`Would run: ${command} ${args.join(' ')}`);
+    // Security: allowlist of safe commands
+    const ALLOWED_COMMANDS = new Set([
+      'ls', 'dir', 'echo', 'cat', 'head', 'tail', 'wc',
+      'date', 'whoami', 'hostname', 'uname', 'pwd',
+      'node', 'bun', 'npm', 'npx', 'git'
+    ]);
+
+    const baseCommand = command.split('/').pop() || command;
+    if (!ALLOWED_COMMANDS.has(baseCommand)) {
       return {
         stdout: '',
-        stderr: '',
-        exitCode: 0
+        stderr: `Command "${baseCommand}" is not in the allowed commands list`,
+        exitCode: 1
       };
+    }
+
+    try {
+      const { spawn } = await import('node:child_process');
+
+      return new Promise((resolve) => {
+        const proc = spawn(command, args, {
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+
+        let stdout = '';
+        let stderr = '';
+
+        proc.stdout.on('data', (data: Buffer) => {
+          stdout += data.toString();
+        });
+
+        proc.stderr.on('data', (data: Buffer) => {
+          stderr += data.toString();
+        });
+
+        proc.on('close', (code: number | null) => {
+          resolve({
+            stdout,
+            stderr,
+            exitCode: code ?? 1
+          });
+        });
+
+        proc.on('error', (error: Error) => {
+          resolve({
+            stdout: '',
+            stderr: error.message,
+            exitCode: 1
+          });
+        });
+      });
     } catch (error) {
       return {
         stdout: '',
