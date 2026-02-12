@@ -37,7 +37,7 @@ type BrowserName =
   | 'firefox'
   | 'firefox_nightly';
 
-type Platform = 'win32' | 'linux';
+type Platform = 'win32' | 'linux' | 'darwin';
 
 // Platform-specific browser paths
 type BrowserPaths = {
@@ -62,6 +62,15 @@ const browserPaths: BrowserPaths = {
     chromium_snapshot: ['chromium-snapshot', 'chromium-snapshot-bin'],
     firefox: 'firefox',
     firefox_nightly: 'firefox-nightly'
+  },
+
+  darwin: {
+    chrome: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    chrome_canary: '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+    chromium: '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    edge: '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    firefox: '/Applications/Firefox.app/Contents/MacOS/firefox',
+    firefox_nightly: '/Applications/Firefox Nightly.app/Contents/MacOS/firefox',
   }
 };
 
@@ -77,6 +86,14 @@ const getBinariesInPath = async (): Promise<string[]> => {
       .filter(Boolean)
       .map(x => readdir(x.replace(/\"+/g, '')).catch(() => []))
   )).flat();
+};
+
+/**
+ * Clear the cached browser binary paths.
+ * Useful when system PATH changes or browsers are installed/removed at runtime.
+ */
+export const clearBrowserCache = (): void => {
+  _binariesInPath = undefined;
 };
 
 const exists = async (path: string): Promise<boolean> => {
@@ -242,8 +259,11 @@ const startBrowser = async (url: string, { windowSize, forceBrowser, onBrowserEx
   const browserInfo = await findBrowserPath(forceBrowser);
 
   if (!browserInfo) {
-    log('failed to find a good browser install');
-    return null;
+    const platform = process.platform;
+    throw new Error(
+      `No supported browser found on this system (platform: ${platform}). ` +
+      `Install Chrome, Edge, or Firefox, or set FLUXSTACK_DESKTOP_CUSTOM_BROWSER_PATH.`
+    );
   }
 
   const [browserPath, browserName] = browserInfo;
@@ -259,21 +279,26 @@ const startBrowser = async (url: string, { windowSize, forceBrowser, onBrowserEx
     log('using custom browser args:', customArgs);
   }
 
-  const Browser = await (browserType === 'firefox' ? Firefox : Chromium)({
-    browserName: browserFriendlyName,
-    dataPath,
-    browserPath,
-    onBrowserExit,
-    customArgs
-  }, {
-    url,
-    windowSize
-  });
+  try {
+    const Browser = await (browserType === 'firefox' ? Firefox : Chromium)({
+      browserName: browserFriendlyName,
+      dataPath,
+      browserPath,
+      onBrowserExit,
+      customArgs
+    }, {
+      url,
+      windowSize
+    });
 
-  // TODO: Re-enable idle API when ready
-  // Browser.idle = await IdleAPI(Browser.cdp, { browserType, dataPath });
+    // TODO: Re-enable idle API when ready
+    // Browser.idle = await IdleAPI(Browser.cdp, { browserType, dataPath });
 
-  return Browser;
+    return Browser;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to start browser "${browserFriendlyName}" at "${browserPath}": ${message}`);
+  }
 };
 
 // Public API options interface
@@ -290,14 +315,10 @@ export interface OpenOptions extends BrowserOptions {
 export const open = async (
   url: string,
   { windowSize, onLoad, forceBrowser, onBrowserExit }: OpenOptions = {}
-): Promise<any> => {
+) => {
   log('starting browser...');
 
   const Browser = await startBrowser(url, { windowSize, forceBrowser, onBrowserExit });
-
-  if (!Browser) {
-    throw new Error('Failed to start browser');
-  }
 
   if (onLoad) {
     const toRun = await loadOnLoadWrapper(onLoad);

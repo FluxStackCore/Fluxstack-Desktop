@@ -14,7 +14,6 @@ type Transport = 'websocket' | 'stdio';
 interface ExtraOptions {
   browserName?: string;
   onBrowserExit?: () => void;
-  [key: string]: any;
 }
 
 export default async (
@@ -22,7 +21,7 @@ export default async (
   args: string[],
   transport: Transport,
   extra: ExtraOptions
-): Promise<any> => {
+) => {
   const port = transport === 'websocket'
     ? Math.floor(Math.random() * (portRange[1] - portRange[0] + 1)) + portRange[0]
     : null;

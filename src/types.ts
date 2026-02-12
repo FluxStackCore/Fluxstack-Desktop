@@ -9,12 +9,10 @@ declare global {
     write: (path: string, data: string | Buffer | ArrayBuffer) => Promise<number>;
     file: (path: string) => {
       text: () => Promise<string>;
-      json: () => Promise<any>;
+      json: () => Promise<unknown>;
       exists: () => Promise<boolean>;
-      size: Promise<number>;
+      size: number;
     };
-    spawn?: (options: any) => any;
-    [key: string]: any;
   };
 }
 

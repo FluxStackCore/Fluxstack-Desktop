@@ -12,7 +12,10 @@ interface InjectCDPMessage {
 
 interface BrowserInfo {
   product: string;
-  [key: string]: any;
+  jsVersion?: string;
+  protocolVersion?: string;
+  revision?: string;
+  userAgent?: string;
 }
 
 interface CDPConnection {
@@ -36,9 +39,15 @@ interface CDPAPI {
   send: (method: string, params?: Record<string, any>) => Promise<any>;
 }
 
+interface IPCApi {
+  on: (type: string, callback: (data: any) => any | Promise<any>) => void;
+  removeListener: (type: string, callback: (data: any) => any | Promise<any>) => boolean;
+  send: (type: string, data: any, id?: string) => Promise<any>;
+}
+
 interface FluxDesktopWindow {
   window: WindowAPI;
-  ipc: any; // IPC API type from ipc.js
+  ipc: IPCApi;
   cdp: CDPAPI;
   close: () => void;
 }
